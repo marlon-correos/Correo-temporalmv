@@ -1,0 +1,309 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Correo Temporal</title>
+<style>
+  :root {
+    --bg: #f4f6fb; --card: #ffffff; --text: #1b2333; --muted: #5d6779; --line: #dde2ec;
+    --accent: #2f6fde; --accent-2: #e8f0fe; --danger: #c93b3b; --ok: #1f8a4c;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #11151d; --card: #1a202b; --text: #e7ebf3; --muted: #9aa4b6; --line: #2c3445;
+      --accent: #6c9cff; --accent-2: #22304a; --danger: #ff7a7a; --ok: #5fd08f;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  .wrap { max-width: 980px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 26px; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 20px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 18px; }
+  .addr-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  .addr { flex: 1 1 280px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 18px;
+    background: var(--accent-2); border-radius: 10px; padding: 12px 14px; word-break: break-all; min-height: 48px; }
+  button { font: inherit; border: 1px solid var(--line); background: var(--card); color: var(--text);
+    border-radius: 10px; padding: 10px 14px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.danger { color: var(--danger); }
+  button:disabled { opacity: .5; cursor: default; }
+  .status { margin-top: 10px; font-size: 14px; color: var(--muted); min-height: 20px; }
+  .status.err { color: var(--danger); }
+  .status.ok { color: var(--ok); }
+  .grid { display: grid; grid-template-columns: 340px 1fr; gap: 16px; margin-top: 16px; }
+  @media (max-width: 760px) { .grid { grid-template-columns: 1fr; } }
+  .list { padding: 0; overflow: hidden; }
+  .list-h { display: flex; justify-content: space-between; align-items: center; padding: 14px 16px;
+    border-bottom: 1px solid var(--line); font-weight: 600; }
+  .list-h small { color: var(--muted); font-weight: 400; }
+  .msg { padding: 12px 16px; border-bottom: 1px solid var(--line); cursor: pointer; }
+  .msg:hover, .msg.sel { background: var(--accent-2); }
+  .msg .from { font-weight: 600; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .msg .subj { font-size: 14px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .msg .intro { font-size: 13px; color: var(--muted); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .msg.unread .subj::before { content: "● "; color: var(--accent); }
+  .empty { padding: 28px 16px; text-align: center; color: var(--muted); font-size: 14px; }
+  .viewer h2 { margin: 0 0 6px; font-size: 20px; }
+  .meta { color: var(--muted); font-size: 14px; margin-bottom: 12px; }
+  iframe { width: 100%; min-height: 460px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+  .tips { margin-top: 16px; font-size: 14px; color: var(--muted); line-height: 1.5; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>📮 Correo Temporal</h1>
+  <p class="sub">Crea una dirección desechable para registrarte en sitios sin exponer tu correo real. Los mensajes llegan aquí.</p>
+
+  <div class="card">
+    <div class="addr-row">
+      <div class="addr" id="addr">—</div>
+      <button id="copy" disabled>Copiar</button>
+      <button id="new" class="primary">Nuevo correo</button>
+      <button id="del" class="danger" disabled>Eliminar</button>
+    </div>
+    <div class="status" id="status"></div>
+  </div>
+
+  <div class="grid">
+    <div class="card list">
+      <div class="list-h">Bandeja de entrada <small id="auto">actualiza cada 5 s</small></div>
+      <div id="inbox"><div class="empty">Crea un correo para empezar.</div></div>
+    </div>
+    <div class="card viewer" id="viewer">
+      <div class="empty">Selecciona un mensaje para leerlo.</div>
+    </div>
+  </div>
+
+  <p class="tips">
+    Servicio en uso: <b id="prov">se elige solo</b>. La página prueba varios servicios gratuitos de correo temporal
+    (mail.tm, mail.gw, tempmail.lol, Guerrilla Mail) y usa el primero que responda. Los datos del correo se guardan solo en este navegador.
+    No lo uses para cuentas importantes (banco, trabajo): estos servicios borran los correos después de un tiempo.
+  </p>
+</div>
+
+<script>
+const KEY = "correoTemporal.cuenta.v2";
+const $ = (id) => document.getElementById(id);
+let acct = null;        // {provider, address, ...datos propios del servicio}
+let timer = null;
+let selectedId = null;
+
+// ---------- utilidades ----------
+function status(msg, kind) { const s = $("status"); s.textContent = msg || ""; s.className = "status " + (kind || ""); }
+function esc(s) { return String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+function rand(n, chars) { const a = new Uint32Array(n); crypto.getRandomValues(a); return [...a].map(x => chars[x % chars.length]).join(""); }
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+function save() { try { acct ? localStorage.setItem(KEY, JSON.stringify(acct)) : localStorage.removeItem(KEY); } catch (e) {} }
+function load() { try { return JSON.parse(localStorage.getItem(KEY) || "null"); } catch (e) { return null; } }
+
+async function http(url, opts = {}) {
+  for (let i = 0; i < 3; i++) {
+    let r;
+    try { r = await fetch(url, opts); }
+    catch (e) { throw new Error("sin conexión con el servicio (bloqueado)"); }
+    if (r.status === 429) { await sleep(1200 * (i + 1)); continue; }
+    if (!r.ok) { const err = new Error("respondió " + r.status); err.status = r.status; throw err; }
+    if (r.status === 204) return null;
+    const t = await r.text();
+    try { return JSON.parse(t); } catch (e) { return t; }
+  }
+  throw new Error("servicio saturado");
+}
+
+// ======================================================================
+// Servicios. Cada uno: create(), list(a), get(a, id), remove(a)
+// Mensaje en lista: {id, fromName, fromAddr, subject, intro, date, seen}
+// Mensaje completo: {subject, fromName, fromAddr, date, html, text}
+// ======================================================================
+function mailTmLike(name, API) {
+  async function call(a, path, opts = {}) {
+    const headers = { "Accept": "application/ld+json" };
+    if (opts.body) headers["Content-Type"] = "application/json";
+    if (a && a.token) headers["Authorization"] = "Bearer " + a.token;
+    try {
+      return await http(API + path, { method: opts.method || "GET", headers, body: opts.body ? JSON.stringify(opts.body) : undefined });
+    } catch (e) {
+      if (e.status === 401 && a && !opts.retried) { await login(a); return call(a, path, { ...opts, retried: true }); }
+      throw e;
+    }
+  }
+  async function login(a) {
+    const t = await http(API + "/token", { method: "POST", headers: { "Content-Type": "application/json", "Accept": "application/json" },
+      body: JSON.stringify({ address: a.address, password: a.password }) });
+    a.token = t.token; a.id = t.id; save();
+  }
+  const members = (d) => (d && (d["hydra:member"] || d.member)) || (Array.isArray(d) ? d : []);
+  return {
+    name,
+    async create() {
+      const domains = members(await http(API + "/domains?page=1")).filter(x => x.isActive !== false && x.isActive !== "0");
+      if (!domains.length) throw new Error("sin dominios disponibles");
+      const a = { provider: name, address: rand(10, "abcdefghijklmnopqrstuvwxyz0123456789") + "@" + domains[0].domain,
+                  password: rand(16, "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789") };
+      await http(API + "/accounts", { method: "POST", headers: { "Content-Type": "application/json", "Accept": "application/json" },
+        body: JSON.stringify({ address: a.address, password: a.password }) });
+      await login(a);
+      return a;
+    },
+    async list(a) {
+      return members(await call(a, "/messages?page=1")).map(m => ({ id: m.id, fromName: m.from?.name, fromAddr: m.from?.address,
+        subject: m.subject, intro: m.intro, date: m.createdAt, seen: m.seen }));
+    },
+    async get(a, id) {
+      const m = await call(a, "/messages/" + id);
+      return { subject: m.subject, fromName: m.from?.name, fromAddr: m.from?.address, date: m.createdAt,
+               html: Array.isArray(m.html) ? m.html.join("") : (m.html || ""), text: m.text };
+    },
+    async remove(a) { if (a.id) await call(a, "/accounts/" + a.id, { method: "DELETE" }); },
+  };
+}
+
+const tempmailLol = {
+  name: "tempmail.lol",
+  async create() {
+    // POST sin cuerpo: petición "simple", sin verificación previa del navegador
+    const d = await http("https://api.tempmail.lol/v2/inbox/create", { method: "POST" });
+    if (!d || !d.address || !d.token) throw new Error("respuesta inesperada");
+    return { provider: this.name, address: d.address, token: d.token, cache: {} };
+  },
+  async list(a) {
+    const d = await http("https://api.tempmail.lol/v2/inbox?token=" + encodeURIComponent(a.token));
+    if (d && d.expired) throw new Error("este correo ya expiró; crea uno nuevo");
+    return (d.emails || []).map((m, i) => {
+      const id = String(m._id || m.id || (m.date + "|" + m.subject + "|" + i));
+      a.cache[id] = m;
+      return { id, fromName: "", fromAddr: m.from, subject: m.subject, intro: (m.body || "").slice(0, 120),
+               date: m.date || m.createdAt, seen: false };
+    });
+  },
+  async get(a, id) {
+    const m = a.cache[id] || {};
+    return { subject: m.subject, fromName: "", fromAddr: m.from, date: m.date || m.createdAt, html: m.html || "", text: m.body };
+  },
+  async remove() { /* este servicio no permite borrar: el correo expira solo */ },
+};
+
+const guerrilla = {
+  name: "Guerrilla Mail",
+  api: "https://api.guerrillamail.com/ajax.php",
+  async create() {
+    const d = await http(this.api + "?f=get_email_address&lang=es");
+    if (!d || !d.email_addr || !d.sid_token) throw new Error("respuesta inesperada");
+    return { provider: this.name, address: d.email_addr, sid: d.sid_token };
+  },
+  async list(a) {
+    const d = await http(this.api + "?f=get_email_list&offset=0&sid_token=" + encodeURIComponent(a.sid));
+    if (d && d.sid_token) a.sid = d.sid_token;
+    return ((d && d.list) || []).filter(m => String(m.mail_from || "").indexOf("guerrillamail") === -1 || m.mail_id != 1)
+      .map(m => ({ id: String(m.mail_id), fromName: "", fromAddr: m.mail_from, subject: m.mail_subject,
+                   intro: m.mail_excerpt, date: Number(m.mail_timestamp) * 1000, seen: m.mail_read == 1 }));
+  },
+  async get(a, id) {
+    const m = await http(this.api + "?f=fetch_email&email_id=" + encodeURIComponent(id) + "&sid_token=" + encodeURIComponent(a.sid));
+    return { subject: m.mail_subject, fromName: "", fromAddr: m.mail_from, date: Number(m.mail_timestamp) * 1000, html: m.mail_body || "", text: "" };
+  },
+  async remove(a) { try { await http(this.api + "?f=forget_me&sid_token=" + encodeURIComponent(a.sid)); } catch (e) {} },
+};
+
+const PROVIDERS = [mailTmLike("mail.tm", "https://api.mail.tm"), mailTmLike("mail.gw", "https://api.mail.gw"), tempmailLol, guerrilla];
+const prov = () => PROVIDERS.find(p => acct && p.name === acct.provider);
+
+// ---------- acciones ----------
+async function createAccount() {
+  stopPolling();
+  $("new").disabled = true;
+  const errors = [];
+  for (const p of PROVIDERS) {
+    status("Probando " + p.name + "…");
+    try {
+      acct = await p.create();
+      save(); selectedId = null; render();
+      status("¡Listo! Correo creado con " + p.name + ". Ya puedes usarlo.", "ok");
+      startPolling();
+      $("new").disabled = false;
+      return;
+    } catch (e) { errors.push(p.name + ": " + e.message); }
+  }
+  acct = null; save(); render();
+  status("Ningún servicio respondió desde este navegador. " + errors.join(" · "), "err");
+  $("new").disabled = false;
+}
+
+async function deleteAccount() {
+  if (!acct || !confirm("¿Eliminar este correo y todos sus mensajes?")) return;
+  stopPolling();
+  try { await prov()?.remove(acct); } catch (e) { /* si ya no existe, igual se limpia */ }
+  acct = null; selectedId = null; save(); render();
+  status("Correo eliminado.");
+}
+
+async function refresh() {
+  if (!acct || !prov()) return;
+  try { renderInbox(await prov().list(acct)); save(); }
+  catch (e) { status("No se pudo actualizar la bandeja: " + e.message, "err"); }
+}
+
+async function openMessage(id) {
+  selectedId = id;
+  document.querySelectorAll(".msg").forEach(el => el.classList.toggle("sel", el.dataset.id === id));
+  $("viewer").innerHTML = '<div class="empty">Cargando…</div>';
+  try {
+    const m = await prov().get(acct, id);
+    const html = m.html ? m.html : "<pre style='white-space:pre-wrap;font-family:inherit'>" + esc(m.text) + "</pre>";
+    const when = m.date ? new Date(m.date).toLocaleString() : "";
+    $("viewer").innerHTML =
+      `<h2>${esc(m.subject || "(sin asunto)")}</h2>
+       <div class="meta">De: ${esc(m.fromName || "")} ${m.fromAddr ? "&lt;" + esc(m.fromAddr) + "&gt;" : ""} · ${esc(when)}</div>
+       <iframe sandbox="allow-popups allow-popups-to-escape-sandbox" referrerpolicy="no-referrer"></iframe>`;
+    // sin scripts: el contenido del correo no puede ejecutar código; los enlaces abren en pestaña nueva
+    $("viewer").querySelector("iframe").srcdoc = '<base target="_blank">' + html;
+    const el = document.querySelector(`.msg[data-id="${CSS.escape(id)}"]`);
+    if (el) el.classList.remove("unread");
+  } catch (e) { $("viewer").innerHTML = `<div class="empty">No se pudo abrir el mensaje: ${esc(e.message)}</div>`; }
+}
+
+// ---------- interfaz ----------
+function render() {
+  $("addr").textContent = acct ? acct.address : "—";
+  $("prov").textContent = acct ? acct.provider : "se elige solo";
+  $("copy").disabled = $("del").disabled = !acct;
+  if (!acct) {
+    $("inbox").innerHTML = '<div class="empty">Crea un correo para empezar.</div>';
+    $("viewer").innerHTML = '<div class="empty">Selecciona un mensaje para leerlo.</div>';
+  } else if (!selectedId) {
+    $("inbox").innerHTML = '<div class="empty">Esperando correos…</div>';
+    $("viewer").innerHTML = '<div class="empty">Selecciona un mensaje para leerlo.</div>';
+  }
+}
+function renderInbox(msgs) {
+  if (!msgs.length) { $("inbox").innerHTML = '<div class="empty">Esperando correos…<br>Los mensajes nuevos aparecen solos.</div>'; return; }
+  $("inbox").innerHTML = msgs.map(m => `
+    <div class="msg ${m.seen ? "" : "unread"} ${m.id === selectedId ? "sel" : ""}" data-id="${esc(m.id)}">
+      <div class="from">${esc(m.fromName || m.fromAddr || "Desconocido")}</div>
+      <div class="subj">${esc(m.subject || "(sin asunto)")}</div>
+      <div class="intro">${esc(m.intro || "")}</div>
+    </div>`).join("");
+  $("inbox").querySelectorAll(".msg").forEach(el => el.onclick = () => openMessage(el.dataset.id));
+}
+function startPolling() { stopPolling(); refresh(); timer = setInterval(refresh, 5000); }
+function stopPolling() { if (timer) clearInterval(timer); timer = null; }
+
+$("new").onclick = createAccount;
+$("del").onclick = deleteAccount;
+$("copy").onclick = async () => {
+  try { await navigator.clipboard.writeText(acct.address); status("Dirección copiada.", "ok"); }
+  catch (e) { status("Copia manualmente: " + acct.address); }
+};
+
+// ---------- inicio: recuperar el correo guardado ----------
+acct = load();
+if (acct && !prov()) acct = null;
+render();
+if (acct) { status("Correo recuperado (" + acct.provider + ")."); startPolling(); }
+</script>
+</body>
+</html>
